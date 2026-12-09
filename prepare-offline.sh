@@ -77,6 +77,8 @@ npm run build
 # Копируем server.js и package.json из server/ в корень для удобства установки
 if [ -f "server/server.js" ]; then
     cp server/server.js server.js
+    # Сохраняем frontend package.json (нужен для повторной сборки: скрипт build)
+    cp package.json package.frontend.json 2>/dev/null || true
     cp server/package.json package.json
     cp server/config.json config.json 2>/dev/null || true
     echo "✓ server.js, package.json, config.json скопированы в корень"
