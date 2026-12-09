@@ -22,6 +22,12 @@ export interface LogFileInfo {
   path?: string;
 }
 
+export interface AllowedDir {
+  path: string;
+  exists: boolean;
+  readable: boolean;
+}
+
 export interface LogFileContent {
   name: string;
   size: number;
@@ -49,9 +55,12 @@ export interface ApiResponse<T> {
 /**
  * Получить список файлов логов
  */
-export async function fetchLogFiles(): Promise<LogFileInfo[]> {
+export async function fetchLogFiles(dir?: string): Promise<LogFileInfo[]> {
   try {
-    const response = await fetch(`${API_BASE_URL}/files`);
+    const url = dir
+      ? `${API_BASE_URL}/files?dir=${encodeURIComponent(dir)}`
+      : `${API_BASE_URL}/files`;
+    const response = await fetch(url);
     
     if (!response.ok) {
       const error = await response.json();
@@ -74,9 +83,12 @@ export async function fetchLogFiles(): Promise<LogFileInfo[]> {
 /**
  * Получить содержимое файла лога
  */
-export async function fetchLogFile(filename: string): Promise<LogFileContent> {
+export async function fetchLogFile(filename: string, dir?: string): Promise<LogFileContent> {
   try {
-    const response = await fetch(`${API_BASE_URL}/files/${encodeURIComponent(filename)}`);
+    const url = dir
+      ? `${API_BASE_URL}/files/${encodeURIComponent(filename)}?dir=${encodeURIComponent(dir)}`
+      : `${API_BASE_URL}/files/${encodeURIComponent(filename)}`;
+    const response = await fetch(url);
     
     if (!response.ok) {
       const error = await response.json();
@@ -181,4 +193,19 @@ export async function checkServerHealth(): Promise<boolean> {
   } catch (err) {
     return false;
   }
+}
+
+/**
+ * Получить список директорий, разрешённых сервером (config.json)
+ */
+export async function fetchAllowedDirs(): Promise<AllowedDir[]> {
+  const response = await fetch(`${API_BASE_URL}/dirs`);
+  if (!response.ok) {
+    throw new Error('Не удалось получить список директорий');
+  }
+  const data = await response.json();
+  if (!data.success) {
+    throw new Error(data.error || 'Не удалось получить список директорий');
+  }
+  return data.directories as AllowedDir[];
 }

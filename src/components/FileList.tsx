@@ -6,9 +6,11 @@ interface FileListProps {
   files: LogFile[];
   selectedFile: string | null;
   onSelectFile: (fileName: string) => void;
+  directory?: string | null;
+  error?: string | null;
 }
 
-export const FileList: React.FC<FileListProps> = ({ files, selectedFile, onSelectFile }) => {
+export const FileList: React.FC<FileListProps> = ({ files, selectedFile, onSelectFile, directory, error }) => {
   const handleDownload = (e: React.MouseEvent, file: LogFile) => {
     e.stopPropagation();
     downloadLogFile(file.content, file.name);
@@ -23,9 +25,25 @@ export const FileList: React.FC<FileListProps> = ({ files, selectedFile, onSelec
           </svg>
           Файлы логов
         </h2>
-        <p className="text-xs text-gray-500 mt-1">/opt/assembly_visual/logs/</p>
+        {directory ? (
+          <p className="text-xs text-gray-500 mt-1 truncate" title={directory}>{directory}</p>
+        ) : (
+          <p className="text-xs text-gray-500 mt-1">Папка не выбрана</p>
+        )}
       </div>
+      {error && (
+        <div className="px-4 py-2 text-xs text-red-300 bg-red-900/30 border-b border-red-800/50 leading-relaxed whitespace-pre-wrap">
+          {error}
+        </div>
+      )}
       <div className="flex-1 overflow-y-auto">
+        {files.length === 0 && !error && (
+          <div className="px-4 py-6 text-center text-xs text-gray-500">
+            {directory
+              ? 'Нет .log файлов в директории (или она недоступна для чтения)'
+              : 'Добавьте папку с логами'}
+          </div>
+        )}
         {files.map((file) => (
           <div
             key={file.name}
