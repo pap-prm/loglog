@@ -31,6 +31,10 @@ const PORT = config.server.port || 3001;
 const HOST = config.server.host || '0.0.0.0';
 const LOGS_DIR = config.logs.directory;
 
+// Учитываем заголовки обратного прокси (Apache/Nginx): без этого req.ip всегда
+// равен 127.0.0.1 и белый список работает некорректно (или блокирует всех)
+app.set('trust proxy', true);
+
 // Middleware для логирования
 app.use(morgan('combined'));
 
@@ -159,15 +163,39 @@ function normalizeIp(ip) {
   return result;
 }
 
+// Перечитываем config.json, если он был изменён (белый список применяется
+// сразу после сохранения файла, без перезапуска сервиса)
+let configMtime = 0;
+try {
+  configMtime = fs.statSync(configPath).mtimeMs;
+} catch (e) { /* ignore */ }
+
+function reloadConfigIfChanged() {
+  try {
+    const mtime = fs.statSync(configPath).mtimeMs;
+    if (mtime !== configMtime) {
+      configMtime = mtime;
+      const newConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      config = newConfig;
+      console.log('✓ Конфигурация перечитана (config.json изменён)');
+    }
+  } catch (err) {
+    console.error('⚠ Ошибка перечитывания конфигурации:', err.message);
+  }
+}
+
 // Middleware для проверки белого списка IP
 function checkWhitelist(req, res, next) {
-  if (!config.security.whitelist.enabled) {
+  reloadConfigIfChanged();
+
+  const whitelistCfg = (config.security && config.security.whitelist) || {};
+  if (!whitelistCfg.enabled) {
     return next();
   }
 
   const rawIp = req.ip || (req.connection && req.connection.remoteAddress) || '';
   const clientIp = normalizeIp(rawIp);
-  const whitelist = config.security.whitelist.ips;
+  const whitelist = Array.isArray(whitelistCfg.ips) ? whitelistCfg.ips : [];
 
   // Проверка точного совпадения (в исходном и нормализованном виде)
   if (whitelist.includes(rawIp) || whitelist.includes(clientIp)) {
@@ -201,7 +229,8 @@ function checkWhitelist(req, res, next) {
 
 // Middleware для LDAP авторизации
 function checkAuth(req, res, next) {
-  if (!config.security.auth.enabled) {
+  const authCfg = (config.security && config.security.auth) || {};
+  if (!authCfg.enabled) {
     return next();
   }
 
@@ -286,26 +315,132 @@ function checkLogsDirectory() {
   }
 }
 
+// API: Список директорий, разрешённых для просмотра (белый список путей).
+// Если массив пуст — доступна только logs.directory из config.json.
+function getAllowedDirs() {
+  const dirs = (config.logs && Array.isArray(config.logs.allowedDirectories))
+    ? config.logs.allowedDirectories
+    : [];
+  const base = (config.logs && config.logs.directory) || LOGS_DIR;
+  const result = [base];
+  for (const d of dirs) {
+    if (typeof d === 'string' && d.trim() && !result.includes(d)) {
+      result.push(d);
+    }
+  }
+  return result.map(d => path.resolve(d));
+}
+
+// Нормализация и проверка запрошенной директории: она должна совпадать
+// с одной из разрешённых (или находиться внутри неё), иначе 403.
+function resolveLogsDir(req) {
+  const requestedRaw = req.query.dir;
+  const allowed = getAllowedDirs();
+
+  if (!requestedRaw) {
+    return { dir: allowed[0], allowed };
+  }
+
+  const resolved = path.resolve(String(requestedRaw));
+  const ok = allowed.some(base => resolved === base || resolved.startsWith(base + path.sep));
+
+  return { dir: resolved, allowed, ok };
+}
+
+// Проверка прав на чтение директории/файла от имени процесса сервера
+function readable(dirPath) {
+  try {
+    fs.accessSync(dirPath, fs.constants.R_OK);
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
+// API: Разрешённые директории (для отображения в интерфейсе)
+app.get('/api/dirs', (req, res) => {
+  const allowed = getAllowedDirs();
+  res.json({
+    success: true,
+    directories: allowed.map(d => ({
+      path: d,
+      exists: fs.existsSync(d),
+      readable: fs.existsSync(d) && readable(d)
+    }))
+  });
+});
+
 // API: Получить список файлов
 app.get('/api/files', (req, res) => {
+  const { dir, ok } = resolveLogsDir(req);
+
+  if (ok === false) {
+    console.warn(`✗ Запрошена директория вне белого списка путей: ${dir}`);
+    return res.status(403).json({
+      success: false,
+      error: 'Доступ запрещён',
+      message: `Директория ${dir} не настроена в server/config.json (logs.allowedDirectories)`
+    });
+  }
+
+  if (!fs.existsSync(dir)) {
+    return res.status(404).json({
+      success: false,
+      error: 'Директория не найдена',
+      directory: dir
+    });
+  }
+
+  if (!readable(dir)) {
+    return res.status(403).json({
+      success: false,
+      error: 'Нет прав на чтение директории',
+      directory: dir,
+      hint: `Выполните: sudo chmod o+rX '${dir}' или добавьте пользователя сервиса в группу владельца`
+    });
+  }
+
   try {
-    const files = fs.readdirSync(LOGS_DIR)
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      if (err.code === 'EACCES' || err.code === 'EPERM') {
+        return res.status(403).json({
+          success: false,
+          error: 'Нет прав на чтение директории',
+          directory: dir,
+          details: err.message
+        });
+      }
+      throw err;
+    }
+
+    const files = entries
+      .filter(e => e.isFile() || e.isSymbolicLink())
+      .map(e => e.name)
       .filter(file => file.endsWith('.log'))
       .map(file => {
-        const filePath = path.join(LOGS_DIR, file);
-        const stats = fs.statSync(filePath);
-        return {
-          name: file,
-          size: stats.size,
-          lastModified: stats.mtime.toISOString(),
-          path: filePath
-        };
+        const filePath = path.join(dir, file);
+        try {
+          const stats = fs.statSync(filePath);
+          return {
+            name: file,
+            size: stats.size,
+            lastModified: stats.mtime.toISOString(),
+            path: filePath
+          };
+        } catch (err) {
+          // Файл мог быть удалён/недоступен — пропускаем его
+          return null;
+        }
       })
+      .filter(Boolean)
       .sort((a, b) => new Date(b.lastModified) - new Date(a.lastModified));
 
     res.json({
       success: true,
-      directory: LOGS_DIR,
+      directory: dir,
       files: files
     });
   } catch (err) {
@@ -321,10 +456,20 @@ app.get('/api/files', (req, res) => {
 // API: Получить содержимое файла
 app.get('/api/files/:filename', (req, res) => {
   const filename = req.params.filename;
-  const filePath = path.join(LOGS_DIR, filename);
+  const { dir, ok } = resolveLogsDir(req);
+
+  if (ok === false) {
+    return res.status(403).json({
+      success: false,
+      error: 'Доступ запрещён',
+      message: `Директория ${dir} не настроена в server/config.json (logs.allowedDirectories)`
+    });
+  }
+
+  const filePath = path.join(dir, filename);
 
   // Проверка безопасности: предотвращаем выход за пределы директории
-  if (!filePath.startsWith(LOGS_DIR)) {
+  if (!filePath.startsWith(dir + path.sep) && filePath !== dir) {
     return res.status(403).json({
       success: false,
       error: 'Доступ запрещён'
@@ -336,6 +481,15 @@ app.get('/api/files/:filename', (req, res) => {
       return res.status(404).json({
         success: false,
         error: 'Файл не найден'
+      });
+    }
+
+    // Проверка прав на чтение конкретного файла
+    if (!readable(filePath)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Нет прав на чтение файла',
+        details: `Выполните: sudo chmod a+r '${filePath}'`
       });
     }
 
@@ -364,9 +518,19 @@ app.get('/api/files/:filename', (req, res) => {
 // API: Скачать файл
 app.get('/api/download/:filename', (req, res) => {
   const filename = req.params.filename;
-  const filePath = path.join(LOGS_DIR, filename);
+  const { dir, ok } = resolveLogsDir(req);
 
-  if (!filePath.startsWith(LOGS_DIR)) {
+  if (ok === false) {
+    return res.status(403).json({
+      success: false,
+      error: 'Доступ запрещён',
+      message: `Директория ${dir} не настроена в server/config.json (logs.allowedDirectories)`
+    });
+  }
+
+  const filePath = path.join(dir, filename);
+
+  if (!filePath.startsWith(dir + path.sep) && filePath !== dir) {
     return res.status(403).json({
       success: false,
       error: 'Доступ запрещён'
@@ -378,6 +542,14 @@ app.get('/api/download/:filename', (req, res) => {
       return res.status(404).json({
         success: false,
         error: 'Файл не найден'
+      });
+    }
+
+    if (!readable(filePath)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Нет прав на чтение файла',
+        details: `Выполните: sudo chmod a+r '${filePath}'`
       });
     }
 
@@ -467,11 +639,17 @@ if (config.features.enableUpload) {
 
 // API: Информация о сервере
 app.get('/api/info', (req, res) => {
+  const allowed = getAllowedDirs();
   res.json({
     success: true,
     server: {
       version: '1.0.0',
       logsDirectory: LOGS_DIR,
+      allowedDirectories: allowed.map(d => ({
+        path: d,
+        exists: fs.existsSync(d),
+        readable: fs.existsSync(d) && readable(d)
+      })),
       whitelistEnabled: config.security.whitelist.enabled,
       authEnabled: config.security.auth.enabled,
       features: {
