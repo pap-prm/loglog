@@ -79,23 +79,104 @@ if (config.security.cors.enabled) {
   }));
 }
 
+// Страница "Доступ запрещён" (403), отдаётся при отсутствии IP в белом списке
+const FORBIDDEN_HTML = `<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Доступ запрещён — 403</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+    color: #e2e8f0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .container {
+    text-align: center;
+    padding: 48px 32px;
+    max-width: 560px;
+    background: rgba(30, 41, 59, 0.7);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    border-radius: 16px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+  }
+  .icon {
+    width: 84px;
+    height: 84px;
+    margin: 0 auto 24px;
+    border-radius: 50%;
+    background: rgba(239, 68, 68, 0.15);
+    border: 2px solid rgba(239, 68, 68, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 40px;
+    color: #ef4444;
+  }
+  h1 { font-size: 28px; margin-bottom: 12px; color: #f8fafc; }
+  .code { font-size: 15px; color: #ef4444; letter-spacing: 2px; margin-bottom: 20px; }
+  p { font-size: 16px; line-height: 1.6; color: #94a3b8; margin-bottom: 8px; }
+  .ip {
+    display: inline-block;
+    margin-top: 16px;
+    padding: 8px 16px;
+    background: rgba(15, 23, 42, 0.8);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 8px;
+    font-family: "Courier New", monospace;
+    font-size: 14px;
+    color: #cbd5e1;
+  }
+</style>
+</head>
+<body>
+  <div class="container">
+    <div class="icon">&#128274;</div>
+    <h1>Доступ запрещён</h1>
+    <div class="code">HTTP 403 &mdash; FORBIDDEN</div>
+    <p>Ваш IP-адрес отсутствует в белом списке.</p>
+    <p>Для получения доступа обратитесь к администратору сервиса.</p>
+    <div class="ip">Ваш IP: __CLIENT_IP__</div>
+  </div>
+</body>
+</html>`;
+
+// Нормализация IP: убираем IPv6-префикс IPv4-mapped (::ffff:a.b.c.d -> a.b.c.d)
+function normalizeIp(ip) {
+  if (!ip) return '';
+  let result = ip;
+  if (result.startsWith('::ffff:')) {
+    result = result.substring(7);
+  }
+  // ::1 и ::ffff:127.0.0.1 приводим к привычному виду
+  if (result === '::1') result = '127.0.0.1';
+  return result;
+}
+
 // Middleware для проверки белого списка IP
 function checkWhitelist(req, res, next) {
   if (!config.security.whitelist.enabled) {
     return next();
   }
 
-  const clientIp = req.ip || req.connection.remoteAddress;
+  const rawIp = req.ip || (req.connection && req.connection.remoteAddress) || '';
+  const clientIp = normalizeIp(rawIp);
   const whitelist = config.security.whitelist.ips;
 
-  // Проверка точного совпадения
-  if (whitelist.includes(clientIp)) {
+  // Проверка точного совпадения (в исходном и нормализованном виде)
+  if (whitelist.includes(rawIp) || whitelist.includes(clientIp)) {
     return next();
   }
 
   // Проверка диапазонов
   try {
-    if (ipRangeCheck(clientIp, whitelist)) {
+    if (ipRangeCheck(clientIp, whitelist) || ipRangeCheck(rawIp, whitelist)) {
       return next();
     }
   } catch (err) {
@@ -103,10 +184,19 @@ function checkWhitelist(req, res, next) {
   }
 
   console.warn(`✗ Доступ запрещён для IP: ${clientIp}`);
-  return res.status(403).json({
-    error: 'Доступ запрещён',
-    message: 'Ваш IP-адрес не в белом списке'
-  });
+
+  // Для API-запросов возвращаем JSON, для остальных — HTML-страницу "Доступ запрещён"
+  if (req.path.startsWith('/api')) {
+    return res.status(403).json({
+      error: 'Доступ запрещён',
+      message: 'Ваш IP-адрес не в белом списке'
+    });
+  }
+
+  return res
+    .status(403)
+    .type('html')
+    .send(FORBIDDEN_HTML.replace('__CLIENT_IP__', clientIp));
 }
 
 // Middleware для LDAP авторизации

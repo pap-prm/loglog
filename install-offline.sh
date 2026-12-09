@@ -159,6 +159,14 @@ tar -cf - \
     . | tar -xf - -C "$APP_DIR/"
 cd "$APP_DIR"
 
+# Сохраняем frontend package.json (в нём есть скрипт build) до перезаписи серверным
+FRONTEND_PKG=""
+if grep -q '"build"' "$APP_DIR/package.json" 2>/dev/null; then
+    cp "$APP_DIR/package.json" "$APP_DIR/package.frontend.json"
+    FRONTEND_PKG="$APP_DIR/package.frontend.json"
+    echo -e "${GREEN}✓ frontend package.json сохранен для сборки${NC}"
+fi
+
 # Копируем server.js, websocket.js и package.json из server/ в корень для удобства
 # ВАЖНО: всегда перезаписываем, чтобы получить исправленную версию
 if [ -f "$APP_DIR/server/server.js" ]; then
@@ -267,12 +275,23 @@ elif [ -d "$APP_DIR/dist" ] && [ "$(ls -A "$APP_DIR/dist" 2>/dev/null)" ]; then
     echo -e "${GREEN}✓ dist/ уже присутствует в $APP_DIR${NC}"
 else
     echo -e "${YELLOW}dist/ не найден, пытаемся собрать...${NC}"
-    if [ -f "$APP_DIR/package.json" ]; then
-        npm run build 2>/dev/null || {
-            echo -e "${RED}✗ Не удалось собрать dist/${NC}"
-            echo -e "${YELLOW}Скопируйте dist/ вручную из архива:${NC}"
-            echo -e "${YELLOW}  sudo cp -r $SCRIPT_DIR/dist/* $APP_DIR/dist/${NC}"
-        }
+    # Для сборки нужен package.json фронтенда (со скриптом "build"):
+    # коревой package.json перезаписан серверным, где скрипта build нет.
+    BUILD_PKG="$APP_DIR/package.json"
+    if ! grep -q '"build"' "$BUILD_PKG" 2>/dev/null; then
+        if [ -n "$FRONTEND_PKG" ] && [ -f "$FRONTEND_PKG" ]; then
+            BUILD_PKG="$FRONTEND_PKG"
+        elif [ -f "$APP_DIR/server/../package.frontend.json" ]; then
+            BUILD_PKG="$APP_DIR/package.frontend.json"
+        fi
+    fi
+    if grep -q '"build"' "$BUILD_PKG" 2>/dev/null; then
+        npm --prefix "$APP_DIR" --scripts-prepend-node-path run build -- --config vite.config.js >/dev/null 2>&1 ||         (cd "$APP_DIR" && npm run --silent --userconfig /dev/null build 2>/dev/null) ||         node_modules/.bin/vite build 2>/dev/null ||         npx --yes vite build 2>/dev/null || true
+    fi
+    if [ ! -d "$APP_DIR/dist" ] || [ -z "$(ls -A "$APP_DIR/dist" 2>/dev/null)" ]; then
+        echo -e "${RED}✗ Не удалось собрать dist/ (в коревом package.json нет скрипта build — это нормально, если dist/ был в архиве)${NC}"
+        echo -e "${YELLOW}Скопируйте dist/ вручную из архива:${NC}"
+        echo -e "${YELLOW}  sudo cp -r $SCRIPT_DIR/dist/* $APP_DIR/dist/${NC}"
     fi
 fi
 
