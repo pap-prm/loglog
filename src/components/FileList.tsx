@@ -28,7 +28,7 @@ export const FileList: React.FC<FileListProps> = ({ files, selectedFile, onSelec
         {directory ? (
           <p className="text-xs text-gray-500 mt-1 truncate" title={directory}>{directory}</p>
         ) : (
-          <p className="text-xs text-gray-500 mt-1">Папка не выбрана</p>
+          <p className="text-xs text-gray-500 mt-1">Добавьте папку с логами</p>
         )}
       </div>
       {error && (

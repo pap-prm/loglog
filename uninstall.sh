@@ -36,9 +36,9 @@ echo "  • Директория веб-файлов: $WEB_DIR"
 echo "  • Директория логов: $LOG_DIR"
 echo "  • Конфиг Apache: /etc/httpd/conf.d/readlog.conf"
 echo "  • Пользователь: $SERVICE_USER"
-echo "  • Правила firewall (порт 3001)"
+echo "  • Правила firewall (порт 5555)"
 echo ""
-echo -e "${RED}⚠ Директория /opt/assembly_visual/logs/ НЕ будет удалена${NC}"
+echo -e "${RED}⚠ Директория /var/log НЕ будет изменена (права чтения сохранятся)${NC}"
 echo ""
 read -p "Продолжить? (y/N): " confirm
 if [ "$confirm" != "y" ] && [ "$confirm" != "Y" ]; then
@@ -125,7 +125,7 @@ fi
 # 6. Удаление правил firewall
 echo -e "${YELLOW}[6/8] Удаление правил firewall...${NC}"
 if command -v firewall-cmd &> /dev/null; then
-    firewall-cmd --permanent --remove-port=3001/tcp 2>/dev/null || true
+    firewall-cmd --permanent --remove-port=5555/tcp 2>/dev/null || true
     firewall-cmd --reload 2>/dev/null || true
     echo -e "${GREEN}✓ Правила firewall удалены${NC}"
 else
@@ -163,11 +163,11 @@ echo "  ✓ Директория веб-файлов: $WEB_DIR"
 echo "  ✓ Директория логов: $LOG_DIR"
 echo "  ✓ Конфиг Apache: /etc/httpd/conf.d/readlog.conf"
 echo "  ✓ Пользователь: $SERVICE_USER"
-echo "  ✓ Правила firewall (порт 3001)"
+echo "  ✓ Правила firewall (порт 5555)"
 echo ""
 echo -e "${GREEN}Что НЕ было удалено:${NC}"
-echo "  • /opt/assembly_visual/logs/ (логи Java приложения)"
+echo "  • Права на /var/log (chmod o+rX) — можно убрать вручную"
 echo ""
 echo -e "${YELLOW}Для полного удаления также выполните:${NC}"
-echo "  sudo rm -rf /opt/assembly_visual  # если не нужно"
+echo "  sudo chmod o-rX /var/log   # убрать права чтения"
 echo ""

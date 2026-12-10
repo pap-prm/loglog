@@ -1,7 +1,6 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { FileList } from './components/FileList';
 import { LiveLogViewer } from './components/LiveLogViewer';
-import { demoFiles } from './utils/demoData';
 import { LogFile } from './utils/logParser';
 import { downloadLogFile as downloadLocalFile } from './utils/download';
 import { fetchLogFiles, fetchLogFile, uploadLogFile, checkServerHealth, fetchAllowedDirs, AllowedDir } from './utils/api';
@@ -38,6 +37,27 @@ function App() {
   const selectedFolder = folders.find(f => f.id === selectedFolderId);
 
   const currentFile = files.find(f => f.name === selectedFile);
+
+  // Загрузка файлов выбранной папки с сервера
+  const loadFolderFiles = useCallback(async (folder: LogFolder) => {
+    try {
+      const serverFiles = await fetchLogFiles(folder.path);
+      const logFiles: LogFile[] = serverFiles.map(f => ({
+        name: f.name,
+        size: f.size,
+        lastModified: new Date(f.lastModified).toLocaleString('ru-RU'),
+        content: '' // Контент загрузим при выборе
+      }));
+      setFiles(logFiles);
+      setFolders(prev => prev.map(f => (f.id === folder.id ? { ...f, files: logFiles } : f)));
+      setSelectedFile(logFiles.length > 0 ? logFiles[0].name : null);
+      setFolderError(null);
+    } catch (err: any) {
+      setFiles([]);
+      setSelectedFile(null);
+      setFolderError(err?.message || 'Не удалось получить список файлов');
+    }
+  }, []);
 
   // Функция добавления новой папки
   const handleAddFolder = useCallback(async () => {
@@ -81,29 +101,7 @@ function App() {
     if (!warning && serverMode) {
       loadFolderFiles(newFolder);
     }
-  }, [newFolderName, newFolderPath, serverMode, loadFolderFiles]);
-
-  // Функция переключения между папками
-  // Загрузка файлов выбранной папки с сервера
-  const loadFolderFiles = useCallback(async (folder: LogFolder) => {
-    try {
-      const serverFiles = await fetchLogFiles(folder.path);
-      const logFiles: LogFile[] = serverFiles.map(f => ({
-        name: f.name,
-        size: f.size,
-        lastModified: new Date(f.lastModified).toLocaleString('ru-RU'),
-        content: '' // Контент загрузим при выборе
-      }));
-      setFiles(logFiles);
-      setFolders(prev => prev.map(f => (f.id === folder.id ? { ...f, files: logFiles } : f)));
-      setSelectedFile(logFiles.length > 0 ? logFiles[0].name : null);
-      setFolderError(null);
-    } catch (err: any) {
-      setFiles([]);
-      setSelectedFile(null);
-      setFolderError(err?.message || 'Не удалось получить список файлов');
-    }
-  }, []);
+  }, [newFolderName, newFolderPath, serverMode]);
 
   // Функция переключения между папками
   const handleSelectFolder = useCallback((folderId: string) => {
@@ -152,7 +150,6 @@ function App() {
       if (isAvailable) {
         setServerMode(true);
         setServerConnected(true);
-        // Папки по умолчанию не показываем — берём настроенные на сервере
         try {
           const dirs = await fetchAllowedDirs();
           const serverFolders: LogFolder[] = dirs.map((d, i) => ({
@@ -165,25 +162,12 @@ function App() {
           if (serverFolders.length > 0) {
             setSelectedFolderId(serverFolders[0].id);
             loadFolderFiles(serverFolders[0]);
+          } else {
+            // Нет настроенных директорий — покажем диалог добавления
+            setShowAddFolderDialog(true);
           }
         } catch (err) {
           console.error('Ошибка загрузки списка директорий с сервера:', err);
-          // Fallback: файлы из директории по умолчанию
-          try {
-            const serverFiles = await fetchLogFiles();
-            const logFiles: LogFile[] = serverFiles.map(f => ({
-              name: f.name,
-              size: f.size,
-              lastModified: new Date(f.lastModified).toLocaleString('ru-RU'),
-              content: ''
-            }));
-            setFiles(logFiles);
-            if (logFiles.length > 0) {
-              setSelectedFile(logFiles[0].name);
-            }
-          } catch (err2) {
-            console.error('Ошибка загрузки списка файлов с сервера:', err2);
-          }
         }
       } else {
         setServerMode(false);
@@ -387,7 +371,7 @@ function App() {
     
     if (serverMode) {
       // Скачивание через сервер
-      const url = `http://localhost:3001/api/download/${encodeURIComponent(currentFile.name)}`;
+      const url = `/api/download/${encodeURIComponent(currentFile.name)}`;
       window.open(url, '_blank');
     } else {
       // Локальное скачивание
@@ -422,7 +406,8 @@ function App() {
             <div>
               <h1 className="text-sm font-bold text-gray-100">Log Viewer</h1>
               <p className="text-[10px] text-gray-500">
-                {serverMode ? 'Серверный режим' : 'Локальный режим'} — /opt/assembly_visual/logs/
+                {serverMode ? 'Серверный режим' : 'Локальный режим'}
+                {folders.length > 0 ? ` — ${folders.length} папок` : ' — папки не добавлены'}
               </p>
             </div>
           </div>
@@ -658,7 +643,9 @@ function App() {
                 <p className="text-lg font-medium mb-2">Выберите файл лога</p>
                 <p className="text-sm text-gray-600">Выберите файл из списка слева</p>
                 <p className="text-xs text-gray-700 mt-4">
-                  {serverMode ? 'Режим сервера — файлы загружаются с /opt/assembly_visual/logs/' : 'Локальный режим — можно перетащить файл в это окно'}
+                  {serverMode 
+                    ? 'Режим сервера — добавьте папку через кнопку "+" на панели слева' 
+                    : 'Локальный режим — перетащите файл в это окно или нажмите "Загрузить"'}
                 </p>
               </div>
             </div>

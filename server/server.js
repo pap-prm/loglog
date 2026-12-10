@@ -29,7 +29,10 @@ try {
 const app = express();
 const PORT = config.server.port || 3001;
 const HOST = config.server.host || '0.0.0.0';
-const LOGS_DIR = config.logs.directory;
+const LOGS_DIR = config.logs?.directory || null;
+const APP_DIR = config.paths?.appDir || '/opt/readlog';
+const LOG_SERVICE_DIR = config.paths?.logDir || '/var/log/readlog';
+const WEB_DIR = config.paths?.webDir || '/var/www/html/readlog';
 
 // Учитываем заголовки обратного прокси (Apache/Nginx): без этого req.ip всегда
 // равен 127.0.0.1 и белый список работает некорректно (или блокирует всех)
@@ -42,10 +45,10 @@ app.use(morgan('combined'));
 app.use(express.json({ limit: '10mb' }));
 
 // Раздача статических файлов (фронтенд) — ДО CORS, чтобы статика не блокировалась
-// Приоритет: dist/ рядом с server.js > /var/www/html/readlog/
+// Приоритет: dist/ рядом с server.js > WEB_DIR из конфига
 const staticPaths = [
   path.join(__dirname, 'dist'),
-  '/var/www/html/readlog'
+  WEB_DIR
 ];
 
 let staticDir = null;
@@ -63,7 +66,7 @@ if (staticDir) {
   app.use(express.static(staticDir));
 } else {
   console.warn('⚠ Статические файлы не найдены!');
-  console.warn('  Скопируйте dist/ в /opt/readlog/ или /var/www/html/readlog/');
+    console.warn('  Скопируйте dist/ в ' + APP_DIR + ' или ' + WEB_DIR);
 }
 
 // CORS — применяется ТОЛЬКО к API запросам, не к статике
@@ -296,23 +299,31 @@ app.use('/api', checkAuth);
 
 // Проверка существования директории с логами
 function checkLogsDirectory() {
-  if (!fs.existsSync(LOGS_DIR)) {
-    console.warn(`⚠ Директория с логами не найдена: ${LOGS_DIR}`);
-    console.warn('  Сервер запустится, но чтение логов будет недоступно.');
-    console.warn('  Создайте директорию и дайте права пользователю readlog.');
+  // logs.directory убран — проверяем только allowedDirectories
+  const allowed = getAllowedDirs();
+  if (allowed.length === 0) {
+    console.warn('⚠ В config.json не указаны директории для чтения логов (logs.allowedDirectories).');
+    console.warn('  Добавьте директории в config.json или укажите через интерфейс.');
     return false;
   }
   
-  // Проверяем права на чтение
-  try {
-    fs.accessSync(LOGS_DIR, fs.constants.R_OK);
-    console.log(`✓ Директория с логами: ${LOGS_DIR}`);
-    return true;
-  } catch (err) {
-    console.warn(`⚠ Нет прав на чтение директории: ${LOGS_DIR}`);
-    console.warn('  Выполните: sudo chmod o+rX ' + LOGS_DIR);
-    return false;
+  let allOk = true;
+  for (const dir of allowed) {
+    if (!fs.existsSync(dir)) {
+      console.warn(`⚠ Директория не найдена: ${dir}`);
+      allOk = false;
+    } else {
+      try {
+        fs.accessSync(dir, fs.constants.R_OK);
+        console.log(`✓ Директория с логами: ${dir}`);
+      } catch (err) {
+        console.warn(`⚠ Нет прав на чтение директории: ${dir}`);
+        console.warn('  Выполните: sudo chmod o+rX ' + dir);
+        allOk = false;
+      }
+    }
   }
+  return allOk;
 }
 
 // API: Список директорий, разрешённых для просмотра (белый список путей).
@@ -321,8 +332,8 @@ function getAllowedDirs() {
   const dirs = (config.logs && Array.isArray(config.logs.allowedDirectories))
     ? config.logs.allowedDirectories
     : [];
-  const base = (config.logs && config.logs.directory) || LOGS_DIR;
-  const result = [base];
+  const result = [];
+  // logs.directory убран — все директории задаются через allowedDirectories
   for (const d of dirs) {
     if (typeof d === 'string' && d.trim() && !result.includes(d)) {
       result.push(d);
@@ -338,7 +349,10 @@ function resolveLogsDir(req) {
   const allowed = getAllowedDirs();
 
   if (!requestedRaw) {
-    return { dir: allowed[0], allowed };
+    if (allowed.length === 0) {
+      return { dir: null, allowed, ok: false, noDirs: true };
+    }
+    return { dir: allowed[0], allowed, ok: true };
   }
 
   const resolved = path.resolve(String(requestedRaw));
@@ -372,7 +386,15 @@ app.get('/api/dirs', (req, res) => {
 
 // API: Получить список файлов
 app.get('/api/files', (req, res) => {
-  const { dir, ok } = resolveLogsDir(req);
+  const { dir, ok, noDirs } = resolveLogsDir(req);
+
+  if (noDirs) {
+    return res.status(400).json({
+      success: false,
+      error: 'Нет настроенных директорий',
+      message: 'В server/config.json не указаны директории для чтения логов (logs.allowedDirectories). Добавьте их через интерфейс или вручную.'
+    });
+  }
 
   if (ok === false) {
     console.warn(`✗ Запрошена директория вне белого списка путей: ${dir}`);
@@ -456,7 +478,15 @@ app.get('/api/files', (req, res) => {
 // API: Получить содержимое файла
 app.get('/api/files/:filename', (req, res) => {
   const filename = req.params.filename;
-  const { dir, ok } = resolveLogsDir(req);
+  const { dir, ok, noDirs } = resolveLogsDir(req);
+
+  if (noDirs) {
+    return res.status(400).json({
+      success: false,
+      error: 'Нет настроенных директорий',
+      message: 'В server/config.json не указаны директории для чтения логов.'
+    });
+  }
 
   if (ok === false) {
     return res.status(403).json({
@@ -518,7 +548,15 @@ app.get('/api/files/:filename', (req, res) => {
 // API: Скачать файл
 app.get('/api/download/:filename', (req, res) => {
   const filename = req.params.filename;
-  const { dir, ok } = resolveLogsDir(req);
+  const { dir, ok, noDirs } = resolveLogsDir(req);
+
+  if (noDirs) {
+    return res.status(400).json({
+      success: false,
+      error: 'Нет настроенных директорий',
+      message: 'В server/config.json не указаны директории для чтения логов.'
+    });
+  }
 
   if (ok === false) {
     return res.status(403).json({
@@ -568,12 +606,13 @@ app.get('/api/download/:filename', (req, res) => {
 // Multer инициализируется лениво — только при реальном запросе
 if (config.features.enableUpload) {
   let upload = null;
+  const uploadDir = config.paths?.uploadDir || APP_DIR;
   
   function getUpload() {
     if (!upload) {
       const multer = require('multer');
       upload = multer({
-        dest: LOGS_DIR,
+        dest: uploadDir,
         limits: {
           fileSize: config.features.maxUploadSize || 52428800
         },
@@ -591,19 +630,19 @@ if (config.features.enableUpload) {
 
   app.post('/api/upload', (req, res) => {
     // Проверяем доступность директории перед загрузкой
-    if (!fs.existsSync(LOGS_DIR)) {
+    if (!fs.existsSync(uploadDir)) {
       return res.status(500).json({
         success: false,
-        error: `Директория для загрузки не найдена: ${LOGS_DIR}`
+        error: `Директория для загрузки не найдена: ${uploadDir}`
       });
     }
     
     try {
-      fs.accessSync(LOGS_DIR, fs.constants.W_OK);
+      fs.accessSync(uploadDir, fs.constants.W_OK);
     } catch (err) {
       return res.status(500).json({
         success: false,
-        error: `Нет прав на запись в директорию: ${LOGS_DIR}`
+        error: `Нет прав на запись в директорию: ${uploadDir}`
       });
     }
     
@@ -622,7 +661,7 @@ if (config.features.enableUpload) {
         });
       }
 
-      const newPath = path.join(LOGS_DIR, req.file.originalname);
+      const newPath = path.join(uploadDir, req.file.originalname);
       fs.renameSync(req.file.path, newPath);
 
       res.json({
@@ -644,7 +683,6 @@ app.get('/api/info', (req, res) => {
     success: true,
     server: {
       version: '1.0.0',
-      logsDirectory: LOGS_DIR,
       allowedDirectories: allowed.map(d => ({
         path: d,
         exists: fs.existsSync(d),
@@ -667,7 +705,7 @@ app.get('*', (req, res) => {
   }
   res.status(404).json({ 
     error: 'Статические файлы не найдены',
-    hint: 'Скопируйте dist/ в /opt/readlog/ или /var/www/html/readlog/'
+    hint: 'Скопируйте dist/ в ' + APP_DIR + ' или ' + WEB_DIR
   });
 });
 
@@ -688,18 +726,26 @@ checkLogsDirectory();
 const server = http.createServer(app);
 
 // Запускаем WebSocket для отслеживания логов в реальном времени
-const logWatcher = new LogWatcher(LOGS_DIR);
-logWatcher.start(server, config);
+// Используем первую разрешённую директорию
+const allowedDirs = getAllowedDirs();
+const wsDir = allowedDirs.length > 0 ? allowedDirs[0] : null;
+const logWatcher = wsDir ? new LogWatcher(wsDir) : null;
+if (logWatcher) {
+  logWatcher.start(server, config);
+} else {
+  console.log('⚠ WebSocket-трекинг логов отключён (нет доступных директорий)');
+}
 
 // Запускаем сервер
 server.listen(PORT, HOST, () => {
+  const allowed = getAllowedDirs();
   console.log('');
   console.log('═══════════════════════════════════════════');
   console.log('  Log Viewer Server запущен');
   console.log('═══════════════════════════════════════════');
   console.log(`  Адрес: http://${HOST}:${PORT}`);
   console.log(`  WebSocket: ws://${HOST}:${PORT}/ws/logs`);
-  console.log(`  Логи: ${LOGS_DIR}`);
+  console.log(`  Разрешённые директории: ${allowed.join(', ') || 'нет'}`);
   console.log(`  Белый список IP: ${config.security.whitelist.enabled ? 'ВКЛ' : 'ВЫКЛ'}`);
   if (config.security.whitelist.enabled) {
     console.log(`  Разрешённые IP: ${config.security.whitelist.ips.join(', ')}`);

@@ -55,19 +55,29 @@ else
     echo -e "${YELLOW}⚠ server-deps/ не найден (серверные зависимости будут установлены из offline-packages/)${NC}"
 fi
 
-# Конфигурация
+# Конфигурация — читаем из config.json
 APP_NAME="readlog"
-APP_DIR="/opt/readlog"
-SERVICE_NAME="readlog"
-LOG_DIR="/var/log/readlog"
-SERVICE_USER="readlog"
-WEB_DIR="/var/www/html/readlog"
+
+# Пытаемся прочитать пути из config.json
+CONFIG_FILE="$SCRIPT_DIR/server/config.json"
+if [ -f "$CONFIG_FILE" ] && command -v python3 &> /dev/null; then
+    APP_DIR=$(python3 -c "import json; c=json.load(open('$CONFIG_FILE')); print(c.get('paths',{}).get('appDir','/opt/readlog'))" 2>/dev/null || echo "/opt/readlog")
+    LOG_DIR=$(python3 -c "import json; c=json.load(open('$CONFIG_FILE')); print(c.get('paths',{}).get('logDir','/var/log/readlog'))" 2>/dev/null || echo "/var/log/readlog")
+    WEB_DIR=$(python3 -c "import json; c=json.load(open('$CONFIG_FILE')); print(c.get('paths',{}).get('webDir','/var/www/html/readlog'))" 2>/dev/null || echo "/var/www/html/readlog")
+    SERVICE_USER=$(python3 -c "import json; c=json.load(open('$CONFIG_FILE')); print(c.get('paths',{}).get('serviceUser','readlog'))" 2>/dev/null || echo "readlog")
+    SERVICE_NAME=$(python3 -c "import json; c=json.load(open('$CONFIG_FILE')); print(c.get('paths',{}).get('serviceName','readlog'))" 2>/dev/null || echo "readlog")
+else
+    APP_DIR="/opt/readlog"
+    LOG_DIR="/var/log/readlog"
+    WEB_DIR="/var/www/html/readlog"
+    SERVICE_USER="readlog"
+    SERVICE_NAME="readlog"
+fi
 
 echo ""
 echo -e "${YELLOW}Конфигурация:${NC}"
 echo "  Директория приложения: $APP_DIR"
 echo "  Директория веб-файлов: $WEB_DIR"
-echo "  Директория логов Java: /opt/assembly_visual/logs/"
 echo "  Логи сервиса:          $LOG_DIR"
 echo "  Пользователь сервиса:  $SERVICE_USER"
 echo ""
@@ -100,41 +110,21 @@ mkdir -p "$APP_DIR"
 mkdir -p "$LOG_DIR"
 mkdir -p "$WEB_DIR"
 
-# Создаём директорию с логами если её нет
-if [ ! -d "/opt/assembly_visual/logs" ]; then
-    echo -e "${YELLOW}⚠ Директория /opt/assembly_visual/logs не найдена${NC}"
-    mkdir -p /opt/assembly_visual/logs
-fi
-
-# Настраиваем права на директорию с логами
-# Владелец остаётся jenkins (или кто там пишет логи), но readlog должен иметь доступ на чтение
-chmod 755 /opt/assembly_visual
-chmod 755 /opt/assembly_visual/logs
-
-# Добавляем пользователя readlog в группу jenkins для доступа к файлам
-if id "jenkins" &>/dev/null; then
-    usermod -aG jenkins "$SERVICE_USER" 2>/dev/null || true
-    echo -e "${GREEN}✓ Пользователь $SERVICE_USER добавлен в группу jenkins${NC}"
+# Настраиваем права на /var/log для пользователя readlog
+echo -e "${YELLOW}Настройка прав на /var/log...${NC}"
+chmod o+rX /var/log
+# Добавляем в группу adm (если есть)
+if command -v usermod &> /dev/null; then
+    usermod -aG adm "$SERVICE_USER" 2>/dev/null || true
 fi
 
 # Устанавливаем ACL для автоматического предоставления прав на чтение новых файлов
 if command -v setfacl &> /dev/null; then
-    # Устанавливаем ACL по умолчанию для директории
-    # Все новые файлы будут автоматически получать права на чтение для группы jenkins и others
-    setfacl -R -m u:readlog:rX /opt/assembly_visual/logs 2>/dev/null || true
-    setfacl -R -m g:jenkins:rX /opt/assembly_visual/logs 2>/dev/null || true
-    setfacl -R -m o::rX /opt/assembly_visual/logs 2>/dev/null || true
-    
-    # Устанавливаем ACL по умолчанию для новых файлов
-    setfacl -R -d -m u:readlog:rX /opt/assembly_visual/logs 2>/dev/null || true
-    setfacl -R -d -m g:jenkins:rX /opt/assembly_visual/logs 2>/dev/null || true
-    setfacl -R -d -m o::rX /opt/assembly_visual/logs 2>/dev/null || true
-    
-    echo -e "${GREEN}✓ ACL настроены для автоматического предоставления прав${NC}"
+    setfacl -R -m u:$SERVICE_USER:rX /var/log 2>/dev/null || true
+    setfacl -R -d -m u:$SERVICE_USER:rX /var/log 2>/dev/null || true
+    echo -e "${GREEN}✓ ACL настроены для /var/log${NC}"
 else
-    echo -e "${YELLOW}⚠ setfacl не найден, устанавливаем базовые права${NC}"
-    # Устанавливаем базовые права
-    chmod -R o+rX /opt/assembly_visual/logs 2>/dev/null || true
+    echo -e "${YELLOW}⚠ setfacl не найден, используем базовые права${NC}"
 fi
 
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"
@@ -379,7 +369,7 @@ fi
 # Настройка firewall
 if command -v firewall-cmd &> /dev/null; then
     echo -e "${YELLOW}Настройка firewall...${NC}"
-    firewall-cmd --permanent --add-port=3001/tcp 2>/dev/null || true
+    firewall-cmd --permanent --add-port=5555/tcp 2>/dev/null || true
     firewall-cmd --permanent --add-service=http 2>/dev/null || true
     firewall-cmd --reload 2>/dev/null || true
     echo -e "${GREEN}✓ Порты открыты${NC}"
@@ -393,9 +383,8 @@ echo "============================================"
 echo ""
 echo "Директория приложения: $APP_DIR"
 echo "Веб-файлы (Apache):    $WEB_DIR"
-echo "Директория с логами:   /opt/assembly_visual/logs/"
 echo "Логи сервиса:          $LOG_DIR"
-echo "Порт API:              3001"
+echo "Порт API:              $(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('server',{}).get('port',5555))" 2>/dev/null || echo 5555)"
 echo ""
 echo -e "${YELLOW}Запуск:${NC}"
 echo "  sudo systemctl start ${SERVICE_NAME}"
@@ -404,7 +393,7 @@ echo ""
 echo -e "${YELLOW}Проверка:${NC}"
 echo "  sudo systemctl status ${SERVICE_NAME}"
 echo "  sudo systemctl status httpd"
-echo "  curl http://localhost:3001/api/info"
+echo "  curl http://localhost:5555/api/info"
 echo "  Откройте в браузере: http://$(hostname -I | awk '{print $1}')/readlog/"
 echo ""
 echo -e "${YELLOW}Полезные команды:${NC}"

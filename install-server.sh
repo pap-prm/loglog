@@ -1,5 +1,6 @@
 #!/bin/bash
 # install-server.sh - Установка сервера ReadLog на РЕД ОС
+# Устанавливает API-сервер, веб-интерфейс и настраивает доступ к /var/log
 
 set -e
 
@@ -16,14 +17,29 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
-# Конфигурация
-APP_DIR="/opt/readlog"
-SERVICE_USER="readlog"
-SERVICE_NAME="readlog"
-LOG_DIR="/var/log/readlog"
-WEB_DIR="/var/www/html/readlog"
+# Читаем пути из config.json (если доступен)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_FILE="$SCRIPT_DIR/server/config.json"
 
-echo -e "${YELLOW}[1/8] Создание пользователя сервиса...${NC}"
+if [ -f "$CONFIG_FILE" ] && command -v python3 &> /dev/null; then
+    APP_DIR=$(python3 -c "import json; c=json.load(open('$CONFIG_FILE')); print(c.get('paths',{}).get('appDir','/opt/readlog'))" 2>/dev/null || echo "/opt/readlog")
+    LOG_DIR=$(python3 -c "import json; c=json.load(open('$CONFIG_FILE')); print(c.get('paths',{}).get('logDir','/var/log/readlog'))" 2>/dev/null || echo "/var/log/readlog")
+    WEB_DIR=$(python3 -c "import json; c=json.load(open('$CONFIG_FILE')); print(c.get('paths',{}).get('webDir','/var/www/html/readlog'))" 2>/dev/null || echo "/var/www/html/readlog")
+    SERVICE_USER=$(python3 -c "import json; c=json.load(open('$CONFIG_FILE')); print(c.get('paths',{}).get('serviceUser','readlog'))" 2>/dev/null || echo "readlog")
+    SERVICE_NAME=$(python3 -c "import json; c=json.load(open('$CONFIG_FILE')); print(c.get('paths',{}).get('serviceName','readlog'))" 2>/dev/null || echo "readlog")
+else
+    # Дефолтные значения
+    APP_DIR="/opt/readlog"
+    LOG_DIR="/var/log/readlog"
+    WEB_DIR="/var/www/html/readlog"
+    SERVICE_USER="readlog"
+    SERVICE_NAME="readlog"
+fi
+
+# Читаем разрешённые директории из config.json
+ALLOWED_DIRS=$(python3 -c "import json; c=json.load(open('$CONFIG_FILE')); print(','.join(c.get('logs',{}).get('allowedDirectories',[])))" 2>/dev/null || echo "/var/log")
+
+echo -e "${YELLOW}[1/9] Создание пользователя сервиса...${NC}"
 if ! id "$SERVICE_USER" &>/dev/null; then
     useradd -r -s /sbin/nologin -d "$APP_DIR" "$SERVICE_USER"
     echo -e "${GREEN}✓ Пользователь $SERVICE_USER создан${NC}"
@@ -31,23 +47,32 @@ else
     echo -e "${GREEN}✓ Пользователь $SERVICE_USER уже существует${NC}"
 fi
 
-echo -e "${YELLOW}[2/8] Создание директорий...${NC}"
+echo -e "${YELLOW}[2/9] Создание директорий...${NC}"
 mkdir -p "$APP_DIR"
 mkdir -p "$LOG_DIR"
 mkdir -p "$WEB_DIR"
-# Директория с логами должна уже существовать
-if [ ! -d "/opt/assembly_visual/logs" ]; then
-    echo -e "${YELLOW}⚠ Директория /opt/assembly_visual/logs не найдена${NC}"
-    echo -e "${YELLOW}  Создаю пустую директорию (позже укажите реальный путь в config.json)${NC}"
-    mkdir -p /opt/assembly_visual/logs
-fi
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$LOG_DIR"
-# Даём пользователю readlog право читать логи
-chmod 755 /opt/assembly_visual/logs
 echo -e "${GREEN}✓ Директории созданы${NC}"
 
-echo -e "${YELLOW}[3/8] Установка Node.js (если не установлен)...${NC}"
+echo -e "${YELLOW}[3/9] Настройка прав на /var/log...${NC}"
+# Даем пользователю readlog право читать /var/log
+chmod o+rX /var/log
+# Добавляем в группу adm (стандартная группа для чтения логов)
+if ! id "$SERVICE_USER" &>/dev/null | grep -q adm; then
+    usermod -aG adm "$SERVICE_USER" 2>/dev/null || true
+fi
+# Настраиваем ACL для автоматических прав на новые файлы
+if command -v setfacl &> /dev/null; then
+    setfacl -R -m u:$SERVICE_USER:rX /var/log 2>/dev/null || true
+    setfacl -R -d -m u:$SERVICE_USER:rX /var/log 2>/dev/null || true
+    echo -e "${GREEN}✓ ACL настроены для /var/log${NC}"
+else
+    echo -e "${YELLOW}⚠ setfacl не найден, используем базовые права${NC}"
+fi
+echo -e "${GREEN}✓ Права на /var/log настроены${NC}"
+
+echo -e "${YELLOW}[4/9] Установка Node.js (если не установлен)...${NC}"
 if ! command -v node &> /dev/null; then
     echo "Установка Node.js..."
     dnf install -y nodejs npm
@@ -56,24 +81,44 @@ else
     echo -e "${GREEN}✓ Node.js уже установлен: $(node --version)${NC}"
 fi
 
-echo -e "${YELLOW}[4/8] Копирование файлов сервера...${NC}"
-cp -r server/* "$APP_DIR/"
+echo -e "${YELLOW}[5/9] Копирование файлов сервера...${NC}"
+# Копируем файлы из текущей директории в APP_DIR
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -d "$SCRIPT_DIR/server" ]; then
+    cp -r "$SCRIPT_DIR/server/"* "$APP_DIR/"
+elif [ -d "$APP_DIR/server" ]; then
+    : # Уже скопировано
+else
+    echo -e "${RED}✗ Не найдена директория server/ для копирования${NC}"
+    echo -e "${YELLOW}Убедитесь, что скрипт запущен из корня проекта${NC}"
+    exit 1
+fi
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"
-chmod 600 "$APP_DIR/config.json"
+chmod 600 "$APP_DIR/config.json" 2>/dev/null || true
 echo -e "${GREEN}✓ Файлы скопированы в $APP_DIR${NC}"
 
-echo -e "${YELLOW}[5/8] Установка зависимостей Node.js...${NC}"
+echo -e "${YELLOW}[6/9] Установка зависимостей Node.js...${NC}"
 cd "$APP_DIR"
-sudo -u "$SERVICE_USER" npm install --production
-echo -e "${GREEN}✓ Зависимости установлены${NC}"
+# Проверяем, есть ли уже node_modules
+if [ -d "$APP_DIR/node_modules" ] && [ "$(ls -A "$APP_DIR/node_modules" 2>/dev/null)" ]; then
+    echo -e "${GREEN}✓ node_modules уже присутствуют, пропускаем${NC}"
+else
+    sudo -u "$SERVICE_USER" npm install --production
+    echo -e "${GREEN}✓ Зависимости установлены${NC}"
+fi
 
-echo -e "${YELLOW}[6/8] Копирование веб-файлов в $WEB_DIR...${NC}"
+echo -e "${YELLOW}[7/9] Копирование веб-файлов в $WEB_DIR...${NC}"
 # Копируем dist/ если он есть
 if [ -d "dist" ]; then
     cp -r dist/* "$WEB_DIR/"
     chown -R root:apache "$WEB_DIR"
     chmod -R 755 "$WEB_DIR"
     echo -e "${GREEN}✓ Веб-файлы скопированы в $WEB_DIR${NC}"
+elif [ -d "$APP_DIR/dist" ]; then
+    cp -r "$APP_DIR/dist/"* "$WEB_DIR/"
+    chown -R root:apache "$WEB_DIR"
+    chmod -R 755 "$WEB_DIR"
+    echo -e "${GREEN}✓ Веб-файлы скопированы из $APP_DIR/dist${NC}"
 else
     echo -e "${YELLOW}⚠ Папка dist/ не найдена. Веб-файлы не скопированы.${NC}"
     echo -e "${YELLOW}  Выполните 'npm run build' на машине разработки и скопируйте dist/ вручную${NC}"
@@ -85,7 +130,7 @@ if [ -f "apache-logviewer.conf" ]; then
     echo -e "${GREEN}✓ Конфиг Apache скопирован в /etc/httpd/conf.d/readlog.conf${NC}"
 fi
 
-echo -e "${YELLOW}[7/8] Создание systemd-сервиса...${NC}"
+echo -e "${YELLOW}[8/9] Создание systemd-сервиса...${NC}"
 cat > /etc/systemd/system/${SERVICE_NAME}.service << EOF
 [Unit]
 Description=ReadLog — Log Viewer Server
@@ -116,9 +161,9 @@ systemctl daemon-reload
 systemctl enable ${SERVICE_NAME}
 echo -e "${GREEN}✓ Systemd-сервис создан и включён${NC}"
 
-echo -e "${YELLOW}[8/8] Настройка firewall и SELinux...${NC}"
+echo -e "${YELLOW}[9/9] Настройка firewall и SELinux...${NC}"
 if command -v firewall-cmd &> /dev/null; then
-    firewall-cmd --permanent --add-port=3001/tcp
+    firewall-cmd --permanent --add-port=5555/tcp
     firewall-cmd --permanent --add-service=http
     firewall-cmd --reload
     echo -e "${GREEN}✓ Порты открыты в firewall${NC}"
@@ -129,7 +174,6 @@ fi
 # Настройка SELinux
 if command -v semanage &> /dev/null; then
     echo -e "${YELLOW}Настройка SELinux...${NC}"
-    # Разрешаем приложению читать логи из /opt/assembly_visual/logs
     semanage fcontext -a -t usr_t "$APP_DIR(/.*)?" 2>/dev/null || true
     semanage fcontext -a -t httpd_sys_content_t "$WEB_DIR(/.*)?" 2>/dev/null || true
     restorecon -Rv "$APP_DIR" 2>/dev/null || true
@@ -147,16 +191,16 @@ echo "════════════════════════�
 echo ""
 echo "Директория приложения: $APP_DIR"
 echo "Веб-файлы (Apache):    $WEB_DIR"
-echo "Директория с логами:   /opt/assembly_visual/logs/"
 echo "Логи сервиса:          $LOG_DIR"
-echo "Порт API:              3001"
+echo "Разрешённые директории: $ALLOWED_DIRS"
+echo "Порт API:              $(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('server',{}).get('port',5555))" 2>/dev/null || echo 5555)"
 echo ""
 echo -e "${YELLOW}Важно:${NC}"
 echo "1. Отредактируйте конфигурацию:"
 echo "   sudo nano $APP_DIR/config.json"
 echo ""
-echo "2. Укажите путь к папке с логами:"
-echo "   \"directory\": \"/opt/assembly_visual/logs/\""
+echo "2. Укажите нужные директории с логами в \"allowedDirectories\":"
+echo "   \"allowedDirectories\": [\"/var/log\", \"/var/log/journal\"]"
 echo ""
 echo "3. Настройте белый список IP:"
 echo "   \"ips\": [\"192.168.1.0/24\", \"10.0.0.0/8\"]"
@@ -176,7 +220,7 @@ echo "  sudo systemctl restart ${SERVICE_NAME}     # Перезапуск"
 echo "  sudo systemctl status ${SERVICE_NAME}      # Статус"
 echo "  sudo journalctl -u ${SERVICE_NAME} -f      # Логи systemd"
 echo "  tail -f $LOG_DIR/server.log                # Логи приложения"
-echo "  curl http://localhost:3001/api/info        # Проверка API"
+echo "  curl http://localhost:5555/api/info        # Проверка API"
 echo ""
 echo -e "${YELLOW}Доступ к веб-интерфейсу:${NC}"
 echo "  http://$(hostname -I | awk '{print $1}')/readlog/"

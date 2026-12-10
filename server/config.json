@@ -3,9 +3,17 @@
     "port": 5555,
     "host": "0.0.0.0"
   },
+  "paths": {
+    "appDir": "/opt/readlog",
+    "logDir": "/var/log/readlog",
+    "webDir": "/var/www/html/readlog",
+    "serviceUser": "readlog",
+    "serviceName": "readlog"
+  },
   "logs": {
-    "directory": "/opt/assembly_visual/logs/",
-    "allowedDirectories": [],
+    "allowedDirectories": [
+      "/var/log"
+    ],
     "filePattern": "*.log",
     "maxFileSize": 104857600,
     "maxFiles": 100
