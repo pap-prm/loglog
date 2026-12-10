@@ -1,0 +1,23 @@
+[Unit]
+Description=ReadLog — Log Viewer Server
+After=network.target
+
+[Service]
+Type=simple
+User=readlog
+WorkingDirectory=/opt/readlog
+ExecStart=/usr/bin/node /opt/readlog/server.js
+Restart=on-failure
+RestartSec=5
+Environment=NODE_ENV=production
+
+# Логирование
+StandardOutput=append:/var/log/readlog/server.log
+StandardError=append:/var/log/readlog/error.log
+
+# Безопасность
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
