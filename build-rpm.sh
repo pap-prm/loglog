@@ -49,29 +49,35 @@ echo -e "${YELLOW}[3/6] Сборка фронтенда (npm run build)...${NC}"
 npm run build
 echo -e "${GREEN}✓ Фронтенд собран${NC}"
 
-# Создаём архив для SOURCES
-echo -e "${YELLOW}[4/6] Создание исходного архива...${NC}"
+# Определяем переменные пакета
 PACKAGE_NAME="readlog"
-VERSION=$(node -p "require('./package.json').version" || echo "1.0.0")
-SOURCE_ARCHIVE="${PACKAGE_NAME}-${VERSION}.tar.gz"
+PACKAGE_VERSION="1.0.0"
+
+# Создаём архив для SOURCES
+SOURCE_ARCHIVE="${PACKAGE_NAME}-${PACKAGE_VERSION}.tar.gz"
 
 # Создаём временную директорию для архива
 TMPDIR=$(mktemp -d)
-cp -r "$PACKAGE_NAME" "$TMPDIR/" 2>/dev/null || true
-cp -r server "$TMPDIR/"
-cp -r dist "$TMPDIR/"
-cp package.json "$TMPDIR/"
-cp -r _rpm "$TMPDIR/"
-cp node_modules "$TMPDIR/" -r
-cp server/package.json "$TMPDIR/" 2>/dev/null || true
-cp server/config.json "$TMPDIR/" 2>/dev/null || true
+STAGING="$TMPDIR/${PACKAGE_NAME}-${PACKAGE_VERSION}"
+mkdir -p "$STAGING"
 
-# Создаём архив
-tar -czf "$SOURCE_ARCHIVE" -C "$TMPDIR" .
+# Копируем файлы проекта в временную директорию
+cp -r server "$STAGING/"
+cp -r dist "$STAGING/"
+cp package.json "$STAGING/"
+cp -r _rpm "$STAGING/"
+cp -r node_modules "$STAGING/"
+cp server/package.json "$STAGING/" 2>/dev/null || true
+cp server/config.json "$STAGING/" 2>/dev/null || true
+cp server/websocket.js "$STAGING/" 2>/dev/null || true
+cp server/server.js "$STAGING/" 2>/dev/null || true
+
+# Создаём архив с правильной вложенностью
+tar -czf "${PACKAGE_NAME}-${PACKAGE_VERSION}.tar.gz" -C "$TMPDIR" "${PACKAGE_NAME}-${PACKAGE_VERSION}"
 rm -rf "$TMPDIR"
 
 # Копируем в SOURCES
-cp "$SOURCE_ARCHIVE" ~/rpmbuild/SOURCES/
+cp "${PACKAGE_NAME}-${PACKAGE_VERSION}.tar.gz" ~/rpmbuild/SOURCES/
 echo -e "${GREEN}✓ Архив создан: $SOURCE_ARCHIVE${NC}"
 
 # Копируем spec-файл

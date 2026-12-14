@@ -3,16 +3,24 @@ Version:        1.0.0
 Release:        1%{?dist}
 Summary:        Log Viewer — веб-интерфейс для просмотра логов
 License:        PROPRIETARY
-BuildArch:      noarch
+#BuildArch:      noarch
+Source0:        %{name}-%{version}.tar.gz
+
+# Макросы путей
 
 # Макросы путей
 %global appdir /opt/readlog
 %global webdir /var/www/html/readlog
 %global port 5555
+%global _missing_build_ids_terminate_build 0
 
 BuildRequires:  nodejs >= 18
 Requires:       nodejs >= 18
 Requires:       httpd
+AutoReqProv: no
+
+# Исключаем автоматические зависимости от системных библиотек libc
+%global __requires_exclude ^libc[.].*
 
 %description
 Log Viewer — веб-интерфейс для просмотра и мониторинга лог-файлов в реальном времени.
@@ -23,6 +31,8 @@ API-сервер на Node.js + фронтенд на React.
 - Live-обновление через WebSocket
 - Оффлайн-установку (все зависимости в пакете)
 - Настройку разрешённых директорий через config.json
+
+
 
 %prep
 %setup -q -n %{name}-%{version}
@@ -53,7 +63,7 @@ cp -a %{_builddir}/%{name}-%{version}/_rpm/readlog.service %{buildroot}/etc/syst
 
 # Apache-конфиг
 mkdir -p %{buildroot}/etc/httpd/conf.d
-cp -a %{_builddir}/%{name}-%{version}/_rpm/apache-logviewer.conf %{buildroot}/etc/httpd/conf.d/
+cp -a %{_builddir}/%{name}-%{version}/_rpm/apache-logviewer.conf %{buildroot}/etc/httpd/conf.d/readlog.conf
 
 %pre
 # Создаём пользователя перед установкой
@@ -111,15 +121,13 @@ if [ "$1" = "0" ]; then
 fi
 
 %files
-%attr(0755,root,root) %{appdir}
+%dir %{appdir}
 %attr(0755,root,root) %{appdir}/server.js
 %attr(0755,root,root) %{appdir}/websocket.js
 %attr(0600,root,root) %{appdir}/config.json
-%dir %{appdir}/node_modules
-%{appdir}/node_modules/*
-%dir %{appdir}/dist
-%{appdir}/dist/*
 %{appdir}/package.json
+%{appdir}/node_modules
+%{appdir}/dist
 %{_sysconfdir}/systemd/system/readlog.service
 %{_sysconfdir}/httpd/conf.d/readlog.conf
 
