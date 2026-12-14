@@ -5,6 +5,11 @@ Summary:        Log Viewer — веб-интерфейс для просмотр
 License:        PROPRIETARY
 BuildArch:      noarch
 
+# Макросы путей
+%global appdir /opt/readlog
+%global webdir /var/www/html/readlog
+%global port 5555
+
 BuildRequires:  nodejs >= 18
 Requires:       nodejs >= 18
 Requires:       httpd
@@ -20,7 +25,7 @@ API-сервер на Node.js + фронтенд на React.
 - Настройку разрешённых директорий через config.json
 
 %prep
-# Ничего распаковывать не нужно — всё копируется в %install
+%setup -q -n %{name}-%{version}
 
 %build
 # Сборка не требуется — всё собирается на этапе подготовки
